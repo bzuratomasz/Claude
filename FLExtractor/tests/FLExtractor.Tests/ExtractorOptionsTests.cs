@@ -11,6 +11,23 @@ public class ExtractorOptionsTests
     }
 
     [Fact]
+    public void Rebuild_options_are_parsed()
+    {
+        var d = ExtractorOptions.Parse(["song"])!;
+        Assert.True(d.Rebuild);
+        Assert.Equal(2, d.ChopBars);
+        Assert.Equal(0.92, d.Similarity);
+
+        var o = ExtractorOptions.Parse(["song", "--chop-bars", "4", "--similarity", "0.85", "--no-rebuild"])!;
+        Assert.False(o.Rebuild);
+        Assert.Equal(4, o.ChopBars);
+        Assert.Equal(0.85, o.Similarity);
+
+        Assert.Throws<ArgumentException>(() => ExtractorOptions.Parse(["song", "--chop-bars", "3"]));
+        Assert.Throws<ArgumentException>(() => ExtractorOptions.Parse(["song", "--similarity", "1.5"]));
+    }
+
+    [Fact]
     public void Options_are_parsed()
     {
         var o = ExtractorOptions.Parse(["song", "--library", @"D:\a", "--library", @"D:\b", "--out", @"D:\o",

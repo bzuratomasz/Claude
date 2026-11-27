@@ -56,6 +56,34 @@ public static class AudioDecoder
         return written.TotalTime.TotalSeconds;
     }
 
+    /// <summary>Decodes to 44.1 kHz stereo; returns interleaved samples (L, R, L, R...).</summary>
+    public static float[] LoadStereo44k(string path)
+    {
+        const int targetRate = 44100;
+        using var reader = new AudioFileReader(path);
+        ISampleProvider provider = reader;
+        if (provider.WaveFormat.Channels != 2)
+            provider = new MonoToStereoSampleProvider(ToMono(provider));
+        if (provider.WaveFormat.SampleRate != targetRate)
+            provider = new WdlResamplingSampleProvider(provider, targetRate);
+
+        var result = new List<float>((int)Math.Min(int.MaxValue / 2, (long)(reader.TotalTime.TotalSeconds * targetRate * 2) + 4096));
+        var buffer = new float[targetRate * 2];
+        int read;
+        while ((read = provider.Read(buffer, 0, buffer.Length)) > 0)
+            result.AddRange(new ArraySegment<float>(buffer, 0, read));
+        return result.ToArray();
+    }
+
+    /// <summary>Writes interleaved 44.1 kHz stereo samples as a 16-bit WAV.</summary>
+    public static void WriteStereo44k(string path, ReadOnlySpan<float> interleaved)
+    {
+        var dir = Path.GetDirectoryName(Path.GetFullPath(path));
+        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+        using var writer = new WaveFileWriter(path, new WaveFormat(44100, 16, 2));
+        foreach (var s in interleaved) writer.WriteSample(Math.Clamp(s, -1f, 1f));
+    }
+
     /// <summary>Duration of the audio file in seconds.</summary>
     public static double GetDurationSeconds(string path)
     {

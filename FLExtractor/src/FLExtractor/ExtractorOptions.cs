@@ -12,6 +12,10 @@ public sealed class ExtractorOptions
     public string? StemsDir { get; set; }
     public bool NoSeparate { get; set; }
     public bool PickFirst { get; set; }
+    /// <summary>Rebuild the song from samples (drum one-shots + chopped stem loops). Off = whole stems.</summary>
+    public bool Rebuild { get; set; } = true;
+    public int ChopBars { get; set; } = 2;
+    public double Similarity { get; set; } = 0.92;
 
     public const string Usage = """
         FLExtractor - turn a song into an FL Studio project for remixing.
@@ -29,6 +33,12 @@ public sealed class ExtractorOptions
           --bpm <value>       Override detected tempo
           --stems <dir>       Use already separated stem WAVs instead of running Demucs
           --no-separate       Skip stem separation (project with full mix only)
+          --chop-bars <n>     Length of the samples cut from vocals/bass/synths/FX, in bars
+                              (1, 2, 4 or 8; default 2)
+          --similarity <x>    How alike two chunks must be to share one sample, 0.5-1
+                              (default 0.92; 1 = never share)
+          --no-rebuild        Put whole stems on the playlist instead of rebuilding the song
+                              from samples
           --yes               Take the best match without asking
           -h, --help          Show this help
         """;
@@ -40,7 +50,9 @@ public sealed class ExtractorOptions
         var libs = new List<string>();
         string? outDir = null, model = null, python = null, stems = null;
         double? bpm = null;
-        bool noSep = false, yes = false;
+        bool noSep = false, yes = false, noRebuild = false;
+        int chopBars = 2;
+        double similarity = 0.92;
 
         for (var i = 0; i < args.Length; i++)
         {
@@ -56,6 +68,18 @@ public sealed class ExtractorOptions
                 case "--stems": stems = Next(); break;
                 case "--no-separate": noSep = true; break;
                 case "--yes" or "-y": yes = true; break;
+                case "--no-rebuild": noRebuild = true; break;
+                case "--chop-bars":
+                    var cb = Next();
+                    if (!int.TryParse(cb, out chopBars) || chopBars is not (1 or 2 or 4 or 8))
+                        throw new ArgumentException($"Invalid --chop-bars value '{cb}' (use 1, 2, 4 or 8).");
+                    break;
+                case "--similarity":
+                    var sv = Next();
+                    if (!double.TryParse(sv, System.Globalization.NumberStyles.Float,
+                            System.Globalization.CultureInfo.InvariantCulture, out similarity) || similarity is < 0.5 or > 1)
+                        throw new ArgumentException($"Invalid --similarity value '{sv}' (use 0.5-1).");
+                    break;
                 case "--bpm":
                     var v = Next();
                     if (!double.TryParse(v, System.Globalization.NumberStyles.Float,
@@ -72,7 +96,8 @@ public sealed class ExtractorOptions
 
         if (string.IsNullOrWhiteSpace(query)) return null;
 
-        var o = new ExtractorOptions { Query = query, Bpm = bpm, StemsDir = stems, NoSeparate = noSep, PickFirst = yes };
+        var o = new ExtractorOptions { Query = query, Bpm = bpm, StemsDir = stems, NoSeparate = noSep, PickFirst = yes,
+            Rebuild = !noRebuild, ChopBars = chopBars, Similarity = similarity };
         o.LibraryDirs.AddRange(libs);
         if (outDir is not null) o.OutputDir = outDir;
         if (model is not null) o.Model = model;

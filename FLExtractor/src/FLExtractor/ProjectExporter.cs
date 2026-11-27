@@ -3,6 +3,7 @@ using System.Text;
 using FLExtractor.Analysis;
 using FLExtractor.Audio;
 using FLExtractor.Flp;
+using FLExtractor.Rebuild;
 using FLExtractor.Separation;
 
 namespace FLExtractor;
@@ -12,7 +13,7 @@ public sealed record ExportResult(string ProjectDir, string FlpPath, double Bpm,
 /// <summary>
 /// The pipeline: find song -> convert to WAV -> detect tempo/key -> separate stems -> write .flp.
 /// </summary>
-public sealed class ProjectExporter(ExtractorOptions options, TextWriter log)
+public sealed partial class ProjectExporter(ExtractorOptions options, TextWriter log)
 {
     private const int AnalysisSampleRate = 22050;
 
@@ -67,10 +68,22 @@ public sealed class ProjectExporter(ExtractorOptions options, TextWriter log)
         var stems = GetStems(mixWav, stemsDir);
 
         // 5. FL Studio project
-        var project = BuildProject(song, displayName, bpm, key, duration, mixWav, stems);
+        FlpProject project;
+        string notes;
+        if (options.Rebuild)
+        {
+            var rebuilt = Rebuild(projectDir, bpm, mixWav, stems);
+            project = BuildRebuiltProject(song, displayName, bpm, key, mixWav, rebuilt);
+            notes = BuildRebuildNotes(song, displayName, bpm, key, duration, rebuilt);
+        }
+        else
+        {
+            project = BuildProject(song, displayName, bpm, key, duration, mixWav, stems);
+            notes = BuildNotes(song, displayName, bpm, key, duration, stems);
+        }
         var flpPath = Path.Combine(projectDir, safeName + ".flp");
         File.WriteAllBytes(flpPath, FlpSerializer.Serialize(project));
-        File.WriteAllText(Path.Combine(projectDir, "README-REMIX.txt"), BuildNotes(song, displayName, bpm, key, duration, stems), Encoding.UTF8);
+        File.WriteAllText(Path.Combine(projectDir, "README-REMIX.txt"), notes, Encoding.UTF8);
 
         return new ExportResult(projectDir, flpPath, bpm, key, stems);
     }

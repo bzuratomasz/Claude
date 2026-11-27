@@ -15,7 +15,7 @@ public class FlpSerializerTests
         return p;
     }
 
-    private static List<(int Id, byte[] Value)> ReadEvents(byte[] file, out int channels, out int ppq)
+    internal static List<(int Id, byte[] Value)> ReadEvents(byte[] file, out int channels, out int ppq)
     {
         Assert.Equal("FLhd", Encoding.ASCII.GetString(file, 0, 4));
         Assert.Equal(6, BitConverter.ToInt32(file, 4));

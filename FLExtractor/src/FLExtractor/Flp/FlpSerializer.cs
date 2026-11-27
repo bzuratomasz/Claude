@@ -33,7 +33,16 @@ public static class FlpSerializer
     private const int EvPluginName = FlpEventWriter.Text + 11;
     private const int EvChGroupNum = FlpEventWriter.DWord + 17;   // display group index
     private const int EvDisplayGroupName = FlpEventWriter.Text + 39;
+    private const byte ChannelTypeSampler = 0;                    // CT_Sampler
     private const byte ChannelTypeAudioClip = 4;                  // CT_AudioClip
+
+    // Pattern events
+    private const int EvPatNew = FlpEventWriter.Word + 1;         // pattern number, 1-based
+    private const int EvPatColor = FlpEventWriter.DWord + 22;
+    private const int EvPatName = FlpEventWriter.Text + 1;
+    private const int EvPatNotes = FlpEventWriter.Data + 16;      // 24 bytes per note
+    private const ushort NoteFlags = 0x4000;
+    private const int MaxInserts = 125;
 
     // Arrangement events
     private const int EvArrNew = FlpEventWriter.Word + 35;
@@ -46,8 +55,10 @@ public static class FlpSerializer
 
     public static byte[] Serialize(FlpProject project)
     {
-        if (project.Channels.Count > 127)
-            throw new InvalidOperationException("Too many channels for mixer routing (max 127).");
+        if (project.Channels.Count > 4000)
+            throw new InvalidOperationException("Too many channels (max 4000).");
+        if (project.Channels.Any(c => c.MixerInsert is < 0 or > MaxInserts))
+            throw new InvalidOperationException($"Mixer insert out of range (0-{MaxInserts}).");
 
         var w = new FlpEventWriter();
 
@@ -62,11 +73,19 @@ public static class FlpSerializer
         w.WriteByte(EvTimeSigBeat, 4);
         w.WriteText(EvDisplayGroupName, "Unsorted");        // FL always writes the default channel group
 
+        // Like FL itself: pattern notes before the channels, pattern names/colours after them.
+        for (var p = 0; p < project.Patterns.Count; p++)
+        {
+            w.WriteWord(EvPatNew, (ushort)(p + 1));
+            if (project.Patterns[p].Notes.Count > 0)
+                w.WriteData(EvPatNotes, BuildNotes(project, project.Patterns[p]));
+        }
+
         for (var i = 0; i < project.Channels.Count; i++)
         {
             var ch = project.Channels[i];
             w.WriteWord(EvChNew, (ushort)i);
-            w.WriteByte(EvChType, ChannelTypeAudioClip);
+            w.WriteByte(EvChType, ch.Kind == FlpChannelKind.Sampler ? ChannelTypeSampler : ChannelTypeAudioClip);
             w.WriteText(EvPluginInternalName, "");          // empty internal name = audio clip/sampler
             w.WriteText(EvPluginName, ch.Name);
             w.WriteDWord(EvChColor, ToFlColor(ch.ColorRgb));
@@ -74,6 +93,13 @@ public static class FlpSerializer
             w.WriteByte(EvChIsEnabled, 1);
             w.WriteByte(EvChRoutedTo, (byte)ch.MixerInsert);
             w.WriteDWord(EvChGroupNum, 0);
+        }
+
+        for (var p = 0; p < project.Patterns.Count; p++)
+        {
+            w.WriteWord(EvPatNew, (ushort)(p + 1));
+            w.WriteDWord(EvPatColor, ToFlColor(project.Patterns[p].ColorRgb));
+            w.WriteText(EvPatName, project.Patterns[p].Name);
         }
 
         w.WriteWord(EvArrNew, 0);
@@ -92,14 +118,27 @@ public static class FlpSerializer
         using var bw = new BinaryWriter(ms);
         foreach (var item in project.Playlist.OrderBy(p => p.PositionTicks).ThenBy(p => p.Track))
         {
-            if (item.ChannelIndex < 0 || item.ChannelIndex >= project.Channels.Count)
-                throw new InvalidOperationException($"Playlist item refers to missing channel {item.ChannelIndex}.");
+            ushort itemIndex;
+            if (item.IsPattern)
+            {
+                if (item.PatternIndex >= project.Patterns.Count)
+                    throw new InvalidOperationException($"Playlist item refers to missing pattern {item.PatternIndex}.");
+                itemIndex = (ushort)(PatternBase + item.PatternIndex + 1);   // index > base => pattern
+            }
+            else
+            {
+                if (item.ChannelIndex < 0 || item.ChannelIndex >= project.Channels.Count)
+                    throw new InvalidOperationException($"Playlist item refers to missing channel {item.ChannelIndex}.");
+                if (project.Channels[item.ChannelIndex].Kind != FlpChannelKind.AudioClip)
+                    throw new InvalidOperationException($"Channel {item.ChannelIndex} is not an audio clip.");
+                itemIndex = (ushort)item.ChannelIndex;                      // index <= base => channel (audio clip)
+            }
             if (item.Track < 0 || item.Track >= MaxTracks)
                 throw new InvalidOperationException($"Track {item.Track} out of range.");
 
             bw.Write((uint)item.PositionTicks);              // position
             bw.Write(PatternBase);                           // pattern base (always 20480)
-            bw.Write((ushort)item.ChannelIndex);             // item index <= base => channel (audio clip)
+            bw.Write(itemIndex);
             bw.Write((uint)item.LengthTicks);                // length
             bw.Write((ushort)(MaxTracks - 1 - item.Track));  // track, stored reversed
             bw.Write((ushort)0);                             // group
@@ -108,6 +147,34 @@ public static class FlpSerializer
             bw.Write(new byte[] { 64, 100, 128, 128 });      // unknown, always (64, 100, 128, 128)
             bw.Write(0f);                                    // start offset: clip start
             bw.Write((float)item.LengthTicks);               // end offset: clip end (clamped by FL)
+        }
+        bw.Flush();
+        return ms.ToArray();
+    }
+
+    /// <summary>Pattern notes, 24 bytes each.</summary>
+    internal static byte[] BuildNotes(FlpProject project, FlpPattern pattern)
+    {
+        using var ms = new MemoryStream();
+        using var bw = new BinaryWriter(ms);
+        foreach (var n in pattern.Notes.OrderBy(n => n.PositionTicks).ThenBy(n => n.Channel))
+        {
+            if (n.Channel < 0 || n.Channel >= project.Channels.Count)
+                throw new InvalidOperationException($"Note refers to missing channel {n.Channel}.");
+            bw.Write((uint)n.PositionTicks);   // position
+            bw.Write(NoteFlags);               // flags
+            bw.Write((ushort)n.Channel);       // rack channel
+            bw.Write((uint)n.LengthTicks);     // length
+            bw.Write((ushort)n.Key);           // key (60 = C5)
+            bw.Write((ushort)0);               // group
+            bw.Write((byte)120);               // fine pitch (centre)
+            bw.Write((byte)0);                 // unknown
+            bw.Write((byte)64);                // release
+            bw.Write((byte)0);                 // MIDI channel
+            bw.Write((byte)64);                // pan (centre)
+            bw.Write(n.Velocity);              // velocity (0-128, 100 default)
+            bw.Write((byte)128);               // mod X
+            bw.Write((byte)128);               // mod Y
         }
         bw.Flush();
         return ms.ToArray();
